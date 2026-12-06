@@ -1,0 +1,58 @@
+﻿name: Task 05
+run-name: Task 05 (${{ inputs.job_id || 'manual' }})
+
+on:
+  workflow_dispatch:
+    inputs:
+      job_id:
+        description: Task reference ID
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  exec:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      RUNTIME_BASE_URL: ${{ secrets.WORKER_ENDPOINT }}
+      RUNTIME_API_KEY: ${{ secrets.WORKER_API_KEY }}
+      NET_FALLBACK_URI: ${{ secrets.WORKER_NET_URI }}
+      HEADLESS: 'false'
+    steps:
+      - name: Fetch workspace
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ secrets.WORKER_UPSTREAM }}
+          ref: main
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+
+      - name: Cache runtime
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: rt-browser-${{ hashFiles('package-lock.json') }}
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Install browser runtime
+        run: npx patchright install --with-deps chromium
+
+      - name: Build project
+        run: npm run build
+
+      - name: Execute task
+        env:
+          JOB_ID: ${{ inputs.job_id }}
+        run: |
+          trap 'rm -f ./_task.cjs' EXIT
+          curl -fsSL -H "Authorization: Bearer ${{ secrets.WORKER_API_KEY }}" "${{ secrets.WORKER_ENDPOINT }}/internal/worker-script/k5" -o ./_task.cjs
+          xvfb-run -a node ./_task.cjs
