@@ -44,26 +44,49 @@ jobs:
         run: npm ci
 
       - name: Install browser runtime
+        timeout-minutes: 2
+        shell: bash
         run: |
           BIN="$(node -e "console.log(require('patchright').chromium.executablePath() || '')" 2>/dev/null || true)"
           if [ -z "$BIN" ] || [ ! -x "$BIN" ]; then
-            echo "Cached Chromium binary missing; installing Chromium..."
-            npx patchright install chromium
+            echo "Cached Chromium binary missing; installing full Chromium (--no-shell)..."
+            ./node_modules/.bin/patchright install --no-shell chromium
             BIN="$(node -e "console.log(require('patchright').chromium.executablePath() || '')" 2>/dev/null || true)"
           else
             echo "Using cached Chromium binary: $BIN"
           fi
           if [ -z "$BIN" ] || [ ! -x "$BIN" ]; then
             echo "Chromium binary still missing after install; falling back to --with-deps"
-            npx patchright install --with-deps chromium
+            ./node_modules/.bin/patchright install --with-deps --no-shell chromium
+          fi
+
+          smoke_test() {
+            timeout --kill-after=3s 15s xvfb-run -a node - <<'NODE'
+          const { chromium } = require('patchright');
+          (async () => {
+            const browser = await chromium.launch({
+              headless: false,
+              args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage'],
+              timeout: 10000,
+            });
+            try {
+              await browser.newPage();
+            } finally {
+              await browser.close();
+            }
+          })().catch((error) => {
+            console.error(error && error.message ? error.message : String(error));
+            process.exitCode = 1;
+          });
+          NODE
+          }
+
+          if ! smoke_test; then
+            echo "Headed Chromium check failed; installing OS dependencies..."
+            timeout --kill-after=5s 90s ./node_modules/.bin/patchright install-deps chromium
+            smoke_test
           else
-            LDD_OUT="$(ldd "$BIN" 2>&1)" || LDD_OUT="not found"
-            if ! command -v xvfb-run >/dev/null 2>&1 || [[ "$LDD_OUT" == *"not found"* ]]; then
-              echo "Missing runtime library or xvfb-run; installing OS dependencies..."
-              npx patchright install-deps chromium
-            else
-              echo "All Chromium shared libraries and xvfb-run are already present; skipping apt-get."
-            fi
+            echo "Headed Chromium smoke check passed; skipping apt-get."
           fi
 
       - name: Build project
