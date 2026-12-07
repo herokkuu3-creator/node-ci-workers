@@ -44,7 +44,27 @@ jobs:
         run: npm ci
 
       - name: Install browser runtime
-        run: npx patchright install --with-deps chromium
+        run: |
+          BIN="$(node -e "console.log(require('patchright').chromium.executablePath() || '')" 2>/dev/null || true)"
+          if [ -z "$BIN" ] || [ ! -x "$BIN" ]; then
+            echo "Cached Chromium binary missing; installing Chromium..."
+            npx patchright install chromium
+            BIN="$(node -e "console.log(require('patchright').chromium.executablePath() || '')" 2>/dev/null || true)"
+          else
+            echo "Using cached Chromium binary: $BIN"
+          fi
+          if [ -z "$BIN" ] || [ ! -x "$BIN" ]; then
+            echo "Chromium binary still missing after install; falling back to --with-deps"
+            npx patchright install --with-deps chromium
+          else
+            LDD_OUT="$(ldd "$BIN" 2>&1)" || LDD_OUT="not found"
+            if ! command -v xvfb-run >/dev/null 2>&1 || [[ "$LDD_OUT" == *"not found"* ]]; then
+              echo "Missing runtime library or xvfb-run; installing OS dependencies..."
+              npx patchright install-deps chromium
+            else
+              echo "All Chromium shared libraries and xvfb-run are already present; skipping apt-get."
+            fi
+          fi
 
       - name: Build project
         run: npm run build
